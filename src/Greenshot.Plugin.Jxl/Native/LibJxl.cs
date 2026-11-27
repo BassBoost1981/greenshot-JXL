@@ -35,7 +35,8 @@ internal static class LibJxl
     private static readonly ILog Log = LogManager.GetLogger(typeof(LibJxl));
     private const string JxlDll = "jxl.dll";
     private const string JxlThreadsDll = "jxl_threads.dll";
-    private const uint LoadWithAlteredSearchPath = 0x00000008;
+    // LOAD_LIBRARY_SEARCH_SYSTEM32: the libjxl DLLs are loaded one by one, their other imports (the Visual C++ runtime) only come from System32
+    private const uint LoadLibrarySearchSystem32 = 0x00000800;
 
     /// <summary>
     /// The libjxl DLLs next to the plugin (Native\x64), each after the DLLs it depends on, with the SHA-256 of its image (see ComputeImageDigest).
@@ -103,7 +104,7 @@ internal static class LibJxl
                     return IntPtr.Zero;
                 }
 
-                module = LoadLibraryEx(dllPath, IntPtr.Zero, LoadWithAlteredSearchPath);
+                module = LoadLibraryEx(dllPath, IntPtr.Zero, LoadLibrarySearchSystem32);
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException)
             {

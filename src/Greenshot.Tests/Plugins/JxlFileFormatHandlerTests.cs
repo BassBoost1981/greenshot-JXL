@@ -51,9 +51,26 @@ public class JxlFileFormatHandlerTests
         Assert.Equal(JxlFileFormatHandler.FormatId, format.Id);
         Assert.Equal("image/jxl", format.MimeType);
         Assert.True(format.CanSave);
-        Assert.False(format.CanOpen);
+        // Opening is offered when WIC has a JPEG XL decoder, the plugin itself doesn't load
+        Assert.True(format.CanOpen);
         Assert.True(handler.Supports(FileFormatHandlerActions.SaveToFile, ".jxl"));
         Assert.False(handler.Supports(FileFormatHandlerActions.LoadFromFile, ".jxl"));
+    }
+
+    [Fact]
+    public void RegisterFileFormats_BeforeWic_KeepsJxlLoadableAndSaveable()
+    {
+        Assert.True(LibJxl.IsAvailable);
+        var registry = new FileFormatRegistry();
+
+        // The order of the start: the plugin's handler is added before the core handlers
+        new JxlFileFormatHandler().RegisterFileFormats(registry);
+        new Greenshot.Editor.FileFormatHandlers.WicFileFormatHandler().RegisterFileFormats(registry);
+
+        var format = registry.GetByExtension(".jxl");
+        Assert.Equal(JxlFileFormatHandler.FormatId, format.Id);
+        Assert.True(format.CanOpen);
+        Assert.True(format.CanSave);
     }
 
     [Fact]

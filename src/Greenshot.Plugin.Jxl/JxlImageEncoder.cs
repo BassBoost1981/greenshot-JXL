@@ -112,12 +112,13 @@ internal static class JxlImageEncoder
         }
         finally
         {
-            pixelsHandle.Free();
+            // The runner has to outlive the encoder which uses it
+            LibJxl.JxlEncoderDestroy(encoder);
             if (runner != IntPtr.Zero)
             {
                 LibJxl.JxlThreadParallelRunnerDestroy(runner);
             }
-            LibJxl.JxlEncoderDestroy(encoder);
+            pixelsHandle.Free();
         }
     }
 

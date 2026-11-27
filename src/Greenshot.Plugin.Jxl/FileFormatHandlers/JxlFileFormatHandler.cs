@@ -33,7 +33,7 @@ using log4net;
 namespace Greenshot.Plugin.Jxl.FileFormatHandlers;
 
 /// <summary>
-/// Saves JPEG XL, loading is left to the WpfFileFormatHandler (WIC), which finds the decoder of the JPEG XL extension of Windows
+/// Saves JPEG XL, loading is left to the WicFileFormatHandler, which finds the decoder of the JPEG XL extension of Windows
 /// </summary>
 public sealed class JxlFileFormatHandler : AbstractFileFormatHandler
 {
@@ -54,7 +54,9 @@ public sealed class JxlFileFormatHandler : AbstractFileFormatHandler
         {
             return;
         }
-        RegisterFileFormat(registry, FormatId, [], JxlExtensions, "jxl", "image/jxl", null, "JPEG XL");
+        // .jxl is registered as loadable too: the plugin registers before the WicFileFormatHandler, which then skips .jxl.
+        // It is only offered for opening when a handler loads it, i.e. WIC with the JPEG XL extension of Windows.
+        RegisterFileFormat(registry, FormatId, JxlExtensions, JxlExtensions, "jxl", "image/jxl", null, "JPEG XL");
     }
 
     public override bool TrySaveToStream(Bitmap bitmap, Stream destination, string extension, ISurface surface = null, SurfaceOutputSettings surfaceOutputSettings = null)

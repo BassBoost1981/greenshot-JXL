@@ -22,6 +22,7 @@
 using System;
 using System.IO;
 using System.Runtime.InteropServices;
+using System.Security.Cryptography;
 using log4net;
 
 namespace Greenshot.Plugin.Jxl.Native;
@@ -36,10 +37,24 @@ internal static class LibJxl
     private const string JxlThreadsDll = "jxl_threads.dll";
     private const uint LoadWithAlteredSearchPath = 0x00000008;
 
+    /// <summary>
+    /// The libjxl DLLs next to the plugin (Native\x64), each after the DLLs it depends on, with the SHA-256 of its image (see ComputeImageDigest).
+    /// A DLL with another image isn't loaded. Update the digests together with the DLLs, JxlFileFormatHandlerTests checks they match.
+    /// </summary>
+    internal static readonly (string Dll, string Digest)[] NativeLibraries =
+    {
+        ("brotlicommon.dll", "b6a024f4a3d82dc80b8faad898ca4637fe6fc8e4e65042b6036d53a0d933bcb1"),
+        ("brotlidec.dll", "6155edcd8dbb15e020d7f157074a9e3d4cec93d46d949192d23edcd37d1783d7"),
+        ("brotlienc.dll", "02db3121417982f3cc4871fb487e2356a4ac233c1b9eafeaaacfc0341f5ccaa2"),
+        ("jxl_cms.dll", "cf4d1e872fe0730b0a39d34cc8414fbf9a4c85424708c1552de270330ec8ae51"),
+        (JxlThreadsDll, "2aa59fe1ed74715b7160b29c3ca4c3dc398212a0450d4b292c7174fa65305928"),
+        (JxlDll, "b0a7f7721836359b29841cca0f15969e85bd386344f9ee0775292089bd3bcfda")
+    };
+
     private static readonly Lazy<IntPtr> ThreadParallelRunner = new(LoadNativeLibraries);
 
     /// <summary>
-    /// True when the libjxl DLLs next to the plugin could be loaded: they are x64 only and need the Visual C++ runtime
+    /// True when the libjxl DLLs next to the plugin passed the check and could be loaded: they are x64 only and need the Visual C++ runtime
     /// </summary>
     public static bool IsAvailable => ThreadParallelRunner.Value != IntPtr.Zero;
 
@@ -49,7 +64,7 @@ internal static class LibJxl
     public static IntPtr ThreadParallelRunnerFunction => ThreadParallelRunner.Value;
 
     /// <summary>
-    /// Load the DLLs with their full path (their dependencies come from the same directory), the DllImports below then use the loaded modules
+    /// Check and load the DLLs with their full path, dependencies first, the DllImports below then use the loaded modules
     /// </summary>
     /// <returns>the address of JxlThreadParallelRunner, IntPtr.Zero if libjxl can't be used</returns>
     private static IntPtr LoadNativeLibraries()
@@ -62,10 +77,40 @@ internal static class LibJxl
 
         string directory = Path.GetDirectoryName(typeof(LibJxl).Assembly.Location) ?? string.Empty;
         IntPtr threadsModule = IntPtr.Zero;
-        foreach (var dll in new[] { JxlThreadsDll, JxlDll })
+        foreach (var (dll, digest) in NativeLibraries)
         {
             var dllPath = Path.Combine(directory, dll);
-            var module = LoadLibraryEx(dllPath, IntPtr.Zero, LoadWithAlteredSearchPath);
+            IntPtr module;
+            try
+            {
+                // Open for the check and keep it open until it is loaded, so the file can't be replaced in between
+                using var file = new FileStream(dllPath, FileMode.Open, FileAccess.Read, FileShare.Read);
+                var content = new byte[file.Length];
+                int read = 0;
+                while (read < content.Length)
+                {
+                    int count = file.Read(content, read, content.Length - read);
+                    if (count == 0)
+                    {
+                        throw new EndOfStreamException();
+                    }
+                    read += count;
+                }
+
+                if (!string.Equals(ComputeImageDigest(content), digest, StringComparison.Ordinal))
+                {
+                    Log.WarnFormat("{0} isn't the libjxl file the JPEG XL plugin was built with, JPEG XL can't be saved.", dllPath);
+                    return IntPtr.Zero;
+                }
+
+                module = LoadLibraryEx(dllPath, IntPtr.Zero, LoadWithAlteredSearchPath);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException)
+            {
+                Log.WarnFormat("Couldn't check {0} ({1}), JPEG XL can't be saved.", dllPath, ex.Message);
+                return IntPtr.Zero;
+            }
+
             if (module == IntPtr.Zero)
             {
                 Log.WarnFormat("Couldn't load {0} (error {1}), JPEG XL can't be saved.", dllPath, Marshal.GetLastWin32Error());
@@ -88,6 +133,61 @@ internal static class LibJxl
         uint version = JxlEncoderVersion();
         Log.InfoFormat("Using libjxl {0}.{1}.{2}", version / 1000000, version / 1000 % 1000, version % 1000);
         return runner;
+    }
+
+    /// <summary>
+    /// The SHA-256 of a DLL up to the end of its last section, without the CheckSum field and the entry of the certificate table:
+    /// what an Authenticode signature changes or appends. So it stays the same when the release build signs the DLL.
+    /// For an unsigned DLL it is the SHA-256 of the file.
+    /// </summary>
+    /// <param name="file">The content of the DLL</param>
+    /// <returns>The digest as lower case hex</returns>
+    internal static string ComputeImageDigest(byte[] file)
+    {
+        if (file.Length < 0x40)
+        {
+            throw new InvalidDataException("Not a PE file");
+        }
+        int peHeader = BitConverter.ToInt32(file, 0x3C);
+        if (peHeader < 0 || peHeader > file.Length - 24 || BitConverter.ToUInt32(file, peHeader) != 0x00004550)
+        {
+            throw new InvalidDataException("Not a PE file");
+        }
+
+        int coffHeader = peHeader + 4;
+        int numberOfSections = BitConverter.ToUInt16(file, coffHeader + 2);
+        int sizeOfOptionalHeader = BitConverter.ToUInt16(file, coffHeader + 16);
+        int optionalHeader = coffHeader + 20;
+        int sectionTable = optionalHeader + sizeOfOptionalHeader;
+        if (sectionTable + (long)numberOfSections * 40 > file.Length)
+        {
+            throw new InvalidDataException("Truncated PE file");
+        }
+        bool pe32Plus = BitConverter.ToUInt16(file, optionalHeader) == 0x20B;
+        int checkSum = optionalHeader + 64;
+        // The certificate table is the fifth data directory
+        int certificateTableEntry = optionalHeader + (pe32Plus ? 112 : 96) + 4 * 8;
+        if (certificateTableEntry + 8 > sectionTable)
+        {
+            throw new InvalidDataException("Truncated PE header");
+        }
+
+        long end = 0;
+        for (int i = 0; i < numberOfSections; i++)
+        {
+            int section = sectionTable + i * 40;
+            end = Math.Max(end, BitConverter.ToUInt32(file, section + 20) + (long)BitConverter.ToUInt32(file, section + 16));
+        }
+        if (end > file.Length)
+        {
+            throw new InvalidDataException("Truncated PE file");
+        }
+
+        var image = (byte[])file.Clone();
+        Array.Clear(image, checkSum, 4);
+        Array.Clear(image, certificateTableEntry, 8);
+        using var sha256 = SHA256.Create();
+        return BitConverter.ToString(sha256.ComputeHash(image, 0, (int)end)).Replace("-", string.Empty).ToLowerInvariant();
     }
 
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]

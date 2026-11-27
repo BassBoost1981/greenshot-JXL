@@ -74,6 +74,48 @@ public class JxlFileFormatHandlerTests
     }
 
     [Fact]
+    public void NativeLibraries_MatchTheShippedDlls()
+    {
+        foreach (var (dll, digest) in LibJxl.NativeLibraries)
+        {
+            byte[] content = File.ReadAllBytes(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, dll));
+            Assert.Equal(digest, LibJxl.ComputeImageDigest(content));
+        }
+    }
+
+    [Fact]
+    public void ComputeImageDigest_IgnoresWhatASignatureChanges()
+    {
+        byte[] original = File.ReadAllBytes(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "jxl_threads.dll"));
+        int optionalHeader = BitConverter.ToInt32(original, 0x3C) + 24;
+
+        // A signature sets the CheckSum and the certificate table entry (PE32+) and appends the certificate
+        byte[] signed = original.Concat(new byte[1352]).ToArray();
+        BitConverter.GetBytes(0x12345678).CopyTo(signed, optionalHeader + 64);
+        BitConverter.GetBytes(original.Length).CopyTo(signed, optionalHeader + 112 + 4 * 8);
+        BitConverter.GetBytes(1352).CopyTo(signed, optionalHeader + 112 + 4 * 8 + 4);
+
+        Assert.Equal(LibJxl.ComputeImageDigest(original), LibJxl.ComputeImageDigest(signed));
+    }
+
+    [Fact]
+    public void ComputeImageDigest_DetectsAChangedByte()
+    {
+        byte[] content = File.ReadAllBytes(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "jxl.dll"));
+        string digest = LibJxl.ComputeImageDigest(content);
+
+        content[0x1100] ^= 0xFF;
+
+        Assert.NotEqual(digest, LibJxl.ComputeImageDigest(content));
+    }
+
+    [Fact]
+    public void ComputeImageDigest_RejectsANonPeFile()
+    {
+        Assert.Throws<InvalidDataException>(() => LibJxl.ComputeImageDigest(new byte[100]));
+    }
+
+    [Fact]
     public void TrySaveToStream_Quality100_IsLossless()
     {
         TestEnvironment.EnsureInitialized();
